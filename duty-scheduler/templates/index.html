@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>值班排班系统</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <!-- 顶部栏 -->
+        <header class="header">
+            <h1>📅 值班排班系统</h1>
+            <form action="/api/logout" method="post" style="margin:0">
+                <button type="submit" class="btn-logout">退出登录</button>
+            </form>
+        </header>
+
+        <div class="main-layout">
+            <!-- 左侧面板 -->
+            <aside class="sidebar">
+                <!-- 人员管理 -->
+                <div class="panel">
+                    <div class="panel-header">
+                        <h3>👥 人员管理</h3>
+                        <button class="btn-small" onclick="resetOrders()">重置默认顺序</button>
+                    </div>
+                    <div class="list-group">
+                        <div class="order-block">
+                            <div class="order-title">审核人员（拖拽排序）</div>
+                            <ul id="auditorList" class="drag-list"></ul>
+                            <div class="order-actions">
+                                <input id="auditorInput" type="text" class="order-input" placeholder="新增人员姓名">
+                                <button class="btn-small" onclick="addItem('auditor')">新增</button>
+                            </div>
+                        </div>
+                        <div class="order-block">
+                            <div class="order-title">审核客串人员排序（拖拽排序）</div>
+                            <ul id="cameoList" class="drag-list"></ul>
+                            <div class="order-actions">
+                                <input id="cameoInput" type="text" class="order-input" placeholder="新增人员姓名">
+                                <button class="btn-small" onclick="addItem('cameo')">新增</button>
+                            </div>
+                        </div>
+                        <div class="order-block">
+                            <div class="order-title">预报人员（拖拽排序）</div>
+                            <ul id="forecastList" class="drag-list"></ul>
+                            <div class="order-actions">
+                                <input id="forecastInput" type="text" class="order-input" placeholder="新增人员姓名或审核客串">
+                                <button class="btn-small" onclick="addItem('forecast')">新增</button>
+                            </div>
+                        </div>
+                        <div class="order-block">
+                            <div class="order-title">节假日排班顺序（拖拽排序）</div>
+                            <ul id="holidayList" class="drag-list"></ul>
+                            <div class="order-actions">
+                                <input id="holidayInput" type="text" class="order-input" placeholder="新增人员姓名">
+                                <button class="btn-small" onclick="addItem('holiday')">新增</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 排班参数 -->
+                <div class="panel">
+                    <h3>⚙️ 排班参数</h3>
+                    <div class="form-group">
+                        <label>起始日期</label>
+                        <input type="date" id="startDate">
+                    </div>
+                    <div class="form-group">
+                        <label>结束日期</label>
+                        <input type="date" id="endDate">
+                    </div>
+                    <div class="btn-group">
+                        <button class="btn-primary" onclick="generateSchedule()">🔄 生成排班</button>
+                        <button class="btn-secondary" id="downloadBtn" onclick="downloadExcel()" disabled>📥 下载Excel</button>
+                    </div>
+                    <div id="message" class="message"></div>
+                </div>
+            </aside>
+
+            <!-- 右侧日历 -->
+            <main class="calendar-area">
+                <div class="legend">
+                    <span class="legend-item"><span class="legend-color legend-workday"></span>平日</span>
+                    <span class="legend-item"><span class="legend-color legend-weekend"></span>双休日</span>
+                    <span class="legend-item"><span class="legend-color legend-holiday"></span>节假日</span>
+                </div>
+                <div class="panel">
+                    <h3>📊 主班统计</h3>
+                    <div id="statsContainer" class="stats-empty">暂无统计数据，请先生成排班</div>
+                </div>
+                <div id="calendarContainer"></div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+        // 设置默认日期（本月）
+        const today = new Date();
+        const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+        const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+        document.getElementById('startDate').value = formatDate(firstDay);
+        document.getElementById('endDate').value = formatDate(lastDay);
+
+        const DEFAULT_AUDITORS = ["王茜", "孙焱婧", "李跃武"];
+        const DEFAULT_CAMEOS = ["王茜", "孙焱婧", "李跃武"];
+        const DEFAULT_FORECASTERS = ["于光远", "陈沁晨", "肖宇", "林燕芬", "王晓浩", "雷亚莉", "审核客串", "审核客串"];
+        const DEFAULT_HOLIDAYS = ["王茜", "孙焱婧", "李跃武", "于光远", "陈沁晨", "肖宇", "林燕芬", "王晓浩", "雷亚莉"];
+        let currentSchedule = [];
+        let currentStart = null;
+        let currentEnd = null;
+        let auditorOrder = [...DEFAULT_AUDITORS];
+        let cameoOrder = [...DEFAULT_CAMEOS];
+        let forecastOrder = [...DEFAULT_FORECASTERS];
+        let holidayOrder = [...DEFAULT_HOLIDAYS];
+        let dragSource = null;
+        let dragTarget = null;
+
+        function renderOrderLists() {
+            renderOneList('auditorList', auditorOrder, 'auditor');
+            renderOneList('cameoList', cameoOrder, 'cameo');
+            renderOneList('forecastList', forecastOrder, 'forecast');
+            renderOneList('holidayList', holidayOrder, 'holiday');
+        }
+
+        function renderOneList(elId, list, listType) {
+            const el = document.getElementById(elId);
+            el.innerHTML = list.map((name, idx) => `
+                <li class="drag-item" draggable="true" data-type="${listType}" data-index="${idx}">
+                    <span class="drag-handle">↕</span>
+                    <span>${idx + 1}. ${name}</span>
+                    <button class="item-remove" onclick="removeItem('${listType}', ${idx}, event)">-</button>
+                </li>
+            `).join('');
+        }
+
+        function getListByType(type) {
+            if (type === 'auditor') return auditorOrder;
+            if (type === 'cameo') return cameoOrder;
+            if (type === 'holiday') return holidayOrder;
+            return forecastOrder;
+        }
+
+        function getInputIdByType(type) {
+            if (type === 'auditor') return 'auditorInput';
+            if (type === 'cameo') return 'cameoInput';
+            if (type === 'holiday') return 'holidayInput';
+            return 'forecastInput';
+        }
+
+        function addItem(type) {
+            const inputId = getInputIdByType(type);
+            const input = document.getElementById(inputId);
+            const name = (input.value || '').trim();
+            if (!name) {
+                showMessage('请输入人员姓名', 'error');
+                return;
+            }
+            const list = getListByType(type);
+            list.push(name);
+            input.value = '';
+            renderOrderLists();
+        }
+
+        function removeItem(type, index, event) {
+            event.preventDefault();
+            event.stopPropagation();
+            const list = getListByType(type);
+            if (index < 0 || index >= list.length) return;
+            list.splice(index, 1);
+            renderOrderLists();
+        }
+
+        function moveItem(list, fromIndex, toIndex) {
+            if (fromIndex === toIndex) return;
+            const item = list.splice(fromIndex, 1)[0];
+            list.splice(toIndex, 0, item);
+        }
+
+        function onDragStart(e) {
+            const item = e.target.closest('.drag-item');
+            if (!item) return;
+            dragSource = {
+                type: item.dataset.type,
+                index: parseInt(item.dataset.index, 10)
+            };
+            item.classList.add('dragging');
+            e.dataTransfer.effectAllowed = 'move';
+        }
+
+        function onDragOver(e) {
+            e.preventDefault();
+            const target = e.target.closest('.drag-item');
+            if (!target || !dragSource || target.dataset.type !== dragSource.type) return;
+
+            document.querySelectorAll('.drag-item').forEach(el => {
+                el.classList.remove('drag-over-top');
+                el.classList.remove('drag-over-bottom');
+            });
+
+            const rect = target.getBoundingClientRect();
+            const isBefore = e.clientY < rect.top + rect.height / 2;
+            if (isBefore) {
+                target.classList.add('drag-over-top');
+            } else {
+                target.classList.add('drag-over-bottom');
+            }
+            dragTarget = {
+                type: target.dataset.type,
+                index: parseInt(target.dataset.index, 10),
+                isBefore
+            };
+        }
+
+        function onDrop(e) {
+            e.preventDefault();
+            if (!dragSource || !dragTarget) return;
+            const toType = dragTarget.type;
+            let toIndex = dragTarget.index + (dragTarget.isBefore ? 0 : 1);
+            if (toType !== dragSource.type) return;
+
+            if (toIndex > dragSource.index) {
+                toIndex -= 1;
+            }
+            if (toType === 'auditor') {
+                moveItem(auditorOrder, dragSource.index, toIndex);
+            } else if (toType === 'cameo') {
+                moveItem(cameoOrder, dragSource.index, toIndex);
+            } else if (toType === 'holiday') {
+                moveItem(holidayOrder, dragSource.index, toIndex);
+            } else {
+                moveItem(forecastOrder, dragSource.index, toIndex);
+            }
+            clearDragState();
+            renderOrderLists();
+        }
+
+        function clearDragState() {
+            dragSource = null;
+            dragTarget = null;
+            document.querySelectorAll('.drag-item').forEach(el => {
+                el.classList.remove('dragging');
+                el.classList.remove('drag-over-top');
+                el.classList.remove('drag-over-bottom');
+            });
+        }
+
+        function bindDnD() {
+            document.getElementById('auditorList').addEventListener('dragstart', onDragStart);
+            document.getElementById('cameoList').addEventListener('dragstart', onDragStart);
+            document.getElementById('forecastList').addEventListener('dragstart', onDragStart);
+            document.getElementById('holidayList').addEventListener('dragstart', onDragStart);
+            document.getElementById('auditorList').addEventListener('dragover', onDragOver);
+            document.getElementById('cameoList').addEventListener('dragover', onDragOver);
+            document.getElementById('forecastList').addEventListener('dragover', onDragOver);
+            document.getElementById('holidayList').addEventListener('dragover', onDragOver);
+            document.getElementById('auditorList').addEventListener('drop', onDrop);
+            document.getElementById('cameoList').addEventListener('drop', onDrop);
+            document.getElementById('forecastList').addEventListener('drop', onDrop);
+            document.getElementById('holidayList').addEventListener('drop', onDrop);
+            document.getElementById('auditorList').addEventListener('dragend', clearDragState);
+            document.getElementById('cameoList').addEventListener('dragend', clearDragState);
+            document.getElementById('forecastList').addEventListener('dragend', clearDragState);
+            document.getElementById('holidayList').addEventListener('dragend', clearDragState);
+        }
+
+        function resetOrders() {
+            auditorOrder = [...DEFAULT_AUDITORS];
+            cameoOrder = [...DEFAULT_CAMEOS];
+            forecastOrder = [...DEFAULT_FORECASTERS];
+            holidayOrder = [...DEFAULT_HOLIDAYS];
+            renderOrderLists();
+            showMessage('已重置为默认顺序', 'success');
+        }
+
+        async function generateSchedule() {
+            const start = document.getElementById('startDate').value;
+            const end = document.getElementById('endDate').value;
+            if (!start || !end) {
+                showMessage('请选择起始和结束日期', 'error');
+                return;
+            }
+            if (start > end) {
+                showMessage('起始日期不能大于结束日期', 'error');
+                return;
+            }
+
+            showMessage('正在生成排班...', 'info');
+            try {
+                const res = await fetch('/api/schedule/generate', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        start_date: start,
+                        end_date: end,
+                        auditor_order: auditorOrder,
+                        cameo_order: cameoOrder,
+                        forecast_order: forecastOrder,
+                        holiday_order: holidayOrder
+                    })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    showMessage(`排班生成成功！共 ${data.count} 天`, 'success');
+                    currentStart = start;
+                    currentEnd = end;
+                    await loadSchedule(start, end);
+                    document.getElementById('downloadBtn').disabled = false;
+                } else {
+                    showMessage(data.detail || '生成失败', 'error');
+                }
+            } catch (e) {
+                showMessage('请求失败: ' + e.message, 'error');
+            }
+        }
+
+        async function loadSchedule(start, end) {
+            const res = await fetch(`/api/schedule?start_date=${start}&end_date=${end}`);
+            currentSchedule = await res.json();
+            renderStats();
+            renderCalendar();
+        }
+
+        function renderStats() {
+            const container = document.getElementById('statsContainer');
+            if (currentSchedule.length === 0) {
+                container.className = 'stats-empty';
+                container.innerHTML = '暂无统计数据，请先生成排班';
+                return;
+            }
+
+            const stats = {};
+            currentSchedule.forEach(day => {
+                const name = day.main_duty;
+                if (!stats[name]) {
+                    stats[name] = { weekday: 0, weekend: 0, holiday: 0, total: 0 };
+                }
+                if (day.is_holiday) {
+                    stats[name].holiday += 1;
+                } else if (day.weekday >= 5 && !day.is_workday) {
+                    stats[name].weekend += 1;
+                } else {
+                    stats[name].weekday += 1;
+                }
+                stats[name].total += 1;
+            });
+
+            const rows = Object.keys(stats).sort().map(name => `
+                <tr>
+                    <td>${name}</td>
+                    <td>${stats[name].weekday}</td>
+                    <td>${stats[name].weekend}</td>
+                    <td>${stats[name].holiday}</td>
+                    <td>${stats[name].total}</td>
+                </tr>
+            `).join('');
+
+            container.className = '';
+            container.innerHTML = `
+                <table class="stats-table">
+                    <thead>
+                        <tr>
+                            <th>人员</th>
+                            <th>平日主班</th>
+                            <th>双休日主班</th>
+                            <th>节假日主班</th>
+                            <th>合计</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows}</tbody>
+                </table>
+            `;
+        }
+
+        function renderCalendar() {
+            const container = document.getElementById('calendarContainer');
+            if (currentSchedule.length === 0) {
+                container.innerHTML = '<div class="empty">暂无排班数据，请生成排班</div>';
+                return;
+            }
+
+            // 按月分组
+            const monthGroups = {};
+            currentSchedule.forEach(day => {
+                const key = day.date.substring(0, 7); // YYYY-MM
+                if (!monthGroups[key]) monthGroups[key] = [];
+                monthGroups[key].push(day);
+            });
+
+            container.innerHTML = Object.keys(monthGroups).sort().map(monthKey => {
+                const days = monthGroups[monthKey];
+                const [year, month] = monthKey.split('-');
+                
+                // 计算该月第一天是周几
+                const firstDate = new Date(parseInt(year), parseInt(month) - 1, 1);
+                const firstWeekday = firstDate.getDay() || 7; // 周日变7
+                const monthName = `${year}年${parseInt(month)}月`;
+                
+                // 填充前置空白
+                let cells = '';
+                for (let i = 1; i < firstWeekday; i++) {
+                    cells += '<div class="day-cell empty-cell"></div>';
+                }
+                
+                // 填充日期
+                cells += days.map(day => {
+                    const d = new Date(day.date);
+                    const isWorkday = !!day.is_workday;
+                    const holidayClass = day.is_holiday ? 'holiday-day' : '';
+                    const weekendClass = (!isWorkday && !day.is_holiday) ? 'weekend-day' : '';
+                    
+                    return `
+                        <div class="day-cell ${weekendClass} ${holidayClass}">
+                            <div class="day-number">${d.getDate()}</div>
+                            <div class="duty-tags">
+                                <span class="tag tag-main">主:${day.main_duty}</span>
+                                <span class="tag tag-deputy">副:${day.deputy_duty}</span>
+                                <span class="tag tag-auditor">审:${day.auditor}</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+                
+                // 补齐到6行（42个格子）
+                const totalCells = firstWeekday - 1 + days.length;
+                const remaining = 42 - totalCells;
+                for (let i = 0; i < remaining; i++) {
+                    cells += '<div class="day-cell empty-cell"></div>';
+                }
+                
+                return `
+                    <div class="month-block">
+                        <h2 class="month-title">${monthName}</h2>
+                        <div class="weekday-header">
+                            <div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div>六</div><div>日</div>
+                        </div>
+                        <div class="calendar-grid">${cells}</div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function downloadExcel() {
+            if (!currentStart || !currentEnd) return;
+            const url = `/api/schedule/excel?start_date=${currentStart}&end_date=${currentEnd}`;
+            window.location.href = url;
+        }
+
+        function showMessage(text, type) {
+            const el = document.getElementById('message');
+            el.textContent = text;
+            el.className = 'message ' + type;
+            setTimeout(() => { el.textContent = ''; el.className = 'message'; }, 4000);
+        }
+
+        function formatDate(d) {
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        // 页面加载时初始化
+        renderOrderLists();
+        bindDnD();
+    </script>
+</body>
+</html>
